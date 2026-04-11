@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bookctl"
+version = "0.1.0"
+description = "Terminal ebook library manager with SQLite catalog, TUI browser, and OCR renaming"
+readme = "README.md"
+license = {text = "ISC"}
+requires-python = ">=3.9"
+dependencies = [
+    "textual>=0.40.0",
+]
+
+[project.optional-dependencies]
+pdf = ["PyMuPDF>=1.23.0"]
+epub = ["ebooklib>=0.18"]
+ocr = ["pytesseract>=0.3.10"]
+all = ["PyMuPDF>=1.23.0", "ebooklib>=0.18", "pytesseract>=0.3.10"]
+
+[project.scripts]
+bookctl = "bookctl.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["bookctl*"]
