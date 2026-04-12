@@ -179,7 +179,30 @@ bookctl ocr-batch --threshold 3
 bookctl rename 42 "Riemannian_Geometry_do_Carmo"
 ```
 
+### Backup
+
+```sh
+# Create a tar archive of all library files (default: ~/.bookctl/library_backup.tar)
+bookctl backup
+
+# Specify output path
+bookctl backup ~/my_books_backup.tar
+
+# Preview what would be backed up
+bookctl backup --dry-run
+
+# Force full re-creation (ignore existing archive)
+bookctl backup --full
+
+# Exclude the database file from the backup
+bookctl backup --no-db
+```
+
+Incremental by default — if the archive already exists, only new files are
+appended. Uses uncompressed tar for append support.
+
 ### Other
+
 
 ```sh
 # Library statistics

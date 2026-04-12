@@ -705,3 +705,137 @@ def _arrange_merge(db: Database):
 
     info(f"use {CYAN}bookctl browse{NC} and press {BOLD}m{NC} for interactive merged view")
 
+
+def cmd_backup(db: Database, output: str = None, dry_run: bool = False,
+               full: bool = False, include_db: bool = True):
+    """Create or update a tar archive backup of all library files.
+
+    Uses uncompressed tar so that new files can be appended incrementally
+    without rewriting the entire archive.
+    """
+    import tarfile
+    from pathlib import Path
+
+    default_path = db.db_path.parent / "library_backup.tar"
+    tar_path = Path(output) if output else default_path
+    tar_path = tar_path.expanduser().resolve()
+    tar_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # ── Collect all book filepaths from the DB ───────────────────────────
+    books = db.fetchall("SELECT id, filepath, filename, filesize FROM books ORDER BY id")
+
+    if not books:
+        warn("no books in the library — nothing to back up")
+        return
+
+    info(f"library has {len(books)} book(s)")
+
+    # ── Determine what's already in the archive ──────────────────────────
+    existing_members = set()
+    archive_exists = tar_path.is_file() and not full
+
+    if archive_exists:
+        info(f"reading existing archive {tar_path}...")
+        try:
+            with tarfile.open(str(tar_path), "r") as tf:
+                existing_members = set(tf.getnames())
+            info(f"  archive contains {len(existing_members)} member(s)")
+        except (tarfile.TarError, OSError) as e:
+            warn(f"could not read existing archive ({e}) — creating fresh")
+            archive_exists = False
+
+    # ── Build list of files to add ───────────────────────────────────────
+    to_add = []
+    missing = 0
+    already = 0
+    total_size = 0
+
+    for b in books:
+        filepath = b["filepath"]
+        arcname = filepath.lstrip("/")
+
+        if arcname in existing_members:
+            already += 1
+            continue
+
+        if not os.path.isfile(filepath):
+            missing += 1
+            continue
+
+        to_add.append((filepath, arcname, b["filesize"]))
+        total_size += b["filesize"]
+
+    # Include the database file itself
+    db_added = False
+    if include_db:
+        db_path_str = str(db.db_path.resolve())
+        db_arcname = db_path_str.lstrip("/")
+        if db_arcname not in existing_members or not archive_exists:
+            db_size = os.path.getsize(db_path_str) if os.path.isfile(db_path_str) else 0
+            to_add.append((db_path_str, db_arcname, db_size))
+            total_size += db_size
+            db_added = True
+
+    # ── Summary ──────────────────────────────────────────────────────────
+    if missing:
+        warn(f"{missing} file(s) missing on disk — skipped")
+    if already:
+        info(f"  {already} file(s) already in archive")
+
+    if not to_add:
+        success("backup is already up to date — nothing to add")
+        return
+
+    info(f"  {len(to_add)} file(s) to add ({human_size(total_size)})")
+    if db_added:
+        info(f"  including database: {db.db_path}")
+
+    if dry_run:
+        print()
+        for filepath, arcname, fsize in to_add:
+            print(f"  {GREEN}add:{NC} {DIM}{arcname}{NC} ({human_size(fsize)})")
+        print()
+        info(f"[dry-run — no changes made]")
+        return
+
+    # ── Create or append ─────────────────────────────────────────────────
+    mode = "a" if archive_exists else "w"
+    action = "updating" if archive_exists else "creating"
+    info(f"{action} {tar_path}...")
+
+    added = 0
+    errors = 0
+
+    try:
+        with tarfile.open(str(tar_path), mode) as tf:
+            for i, (filepath, arcname, fsize) in enumerate(to_add, 1):
+                try:
+                    tf.add(filepath, arcname=arcname)
+                    added += 1
+                    if sys.stdout.isatty():
+                        pct = i * 100 // len(to_add)
+                        print(
+                            f"\r  {DIM}[{pct:3d}%] adding {i}/{len(to_add)}: "
+                            f"{os.path.basename(filepath)[:50]}{NC}",
+                            end="", flush=True,
+                        )
+                except (OSError, tarfile.TarError) as e:
+                    errors += 1
+                    warn(f"could not add {filepath}: {e}")
+    except (OSError, tarfile.TarError) as e:
+        error(f"failed to write archive: {e}")
+        return
+
+    if sys.stdout.isatty():
+        print("\r" + " " * 70 + "\r", end="")
+
+    # ── Final report ─────────────────────────────────────────────────────
+    archive_size = tar_path.stat().st_size if tar_path.is_file() else 0
+    print()
+    success(f"backup complete")
+    info(f"  {GREEN}{added} file(s) added{NC}")
+    if errors:
+        warn(f"  {errors} error(s)")
+    info(f"  archive: {tar_path}")
+    info(f"  archive size: {human_size(archive_size)}")
+

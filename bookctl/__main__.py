@@ -148,6 +148,28 @@ def main():
         help="skip per-group confirmation (auto-apply all)",
     )
 
+    # ── backup ────────────────────────────────────────────────────────────
+    p_backup = sub.add_parser(
+        "backup",
+        help="Create or update a tar archive backup of all library files",
+    )
+    p_backup.add_argument(
+        "output", nargs="?",
+        help="output tar file path (default: ~/.bookctl/library_backup.tar)",
+    )
+    p_backup.add_argument(
+        "--dry-run", action="store_true",
+        help="show what would be added without modifying the archive",
+    )
+    p_backup.add_argument(
+        "--full", action="store_true",
+        help="force full re-creation even if archive already exists",
+    )
+    p_backup.add_argument(
+        "--no-db", action="store_true",
+        help="do not include the database file in the backup",
+    )
+
     # ── init ──────────────────────────────────────────────────────────────
     sub.add_parser("init", help="Initialize database only")
 
@@ -220,6 +242,15 @@ def main():
             dry_run=args.dry_run,
             delete_files=args.delete_files,
             auto_yes=args.auto_yes,
+        )
+
+    elif args.command == "backup":
+        cli.cmd_backup(
+            db,
+            output=args.output,
+            dry_run=args.dry_run,
+            full=args.full,
+            include_db=not args.no_db,
         )
 
     elif args.command == "init":
