@@ -8,7 +8,7 @@ from textual import events, on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.coordinate import Coordinate
-from textual.containers import Horizontal, Vertical, Container
+from textual.containers import Horizontal, Vertical, VerticalScroll, Container
 from textual.widgets import (
     Header, Footer, Static, DataTable, Input, Label, Select,
     Button, TextArea,
@@ -17,6 +17,19 @@ from textual.screen import ModalScreen
 from textual.css.query import NoMatches
 
 from .db import Database
+from .reader import (
+    READER_EXTENSIONS, get_page_count, get_page_text, get_page_image, is_garbled_text,
+)
+
+
+# textual-image queries the terminal's graphics capabilities on import; per its own
+# docs that query "will not work once the Textual app has started" (the app's I/O
+# threads take over stdin/stdout by then). So this must be imported at module load
+# time, not lazily when the reader screen is first opened.
+try:
+    from textual_image.widget import AutoImage as _ReaderImageWidget
+except ImportError:
+    _ReaderImageWidget = None
 
 
 # ── Detail modal ─────────────────────────────────────────────────────────────
@@ -30,6 +43,7 @@ class BookDetail(ModalScreen):
         Binding("t", "tag", "Tag"),
         Binding("o", "open_file", "Open"),
         Binding("r", "rename", "Rename"),
+        Binding("v", "view", "Read"),
     ]
 
     CSS = """
@@ -117,6 +131,7 @@ class BookDetail(ModalScreen):
 
             with Horizontal(id="detail-actions"):
                 yield Button("Open [o]", id="btn-open", variant="primary")
+                yield Button("Read [v]", id="btn-view")
                 yield Button("Edit [e]", id="btn-edit")
                 yield Button("Tag [t]", id="btn-tag")
                 yield Button("Rename [r]", id="btn-rename")
@@ -141,6 +156,13 @@ class BookDetail(ModalScreen):
         except FileNotFoundError:
             self.notify(f"No file opener found ({opener})", severity="error")
 
+    def action_view(self):
+        book = self.db.get_book(self.book_id)
+        if not book or book["extension"] not in READER_EXTENSIONS:
+            self.notify("No in-app reader for this format", severity="warning")
+            return
+        self.app.push_screen(ReaderScreen(self.db, self.book_id))
+
     def action_edit(self):
         self.app.push_screen(EditField(self.db, self.book_id), callback=self._refresh_parent)
 
@@ -159,6 +181,10 @@ class BookDetail(ModalScreen):
     @on(Button.Pressed, "#btn-open")
     def handle_open(self):
         self.action_open_file()
+
+    @on(Button.Pressed, "#btn-view")
+    def handle_view(self):
+        self.action_view()
 
     @on(Button.Pressed, "#btn-edit")
     def handle_edit(self):
@@ -549,6 +575,278 @@ class VersionPicker(ModalScreen):
             self._delete_version()
 
 
+# ── Reader screen ─────────────────────────────────────────────────────────────
+
+class GotoPage(ModalScreen):
+    """Small prompt for jumping to a page number inside the reader."""
+
+    BINDINGS = [
+        Binding("escape", "dismiss_cancel", "Cancel"),
+    ]
+
+    CSS = """
+    GotoPage {
+        align: center middle;
+    }
+    #goto-container {
+        width: 40;
+        height: 8;
+        background: $surface;
+        border: thick $accent;
+        padding: 1 2;
+    }
+    """
+
+    def __init__(self, page_count: int):
+        super().__init__()
+        self.page_count = page_count
+
+    def compose(self) -> ComposeResult:
+        with Container(id="goto-container"):
+            yield Static(f"Go to page (1-{self.page_count}):")
+            yield Input(id="goto-input", placeholder="page number...")
+
+    def action_dismiss_cancel(self):
+        self.dismiss(None)
+
+    @on(Input.Submitted, "#goto-input")
+    def submit(self, event: Input.Submitted):
+        val = event.value.strip()
+        if val.isdigit():
+            page = max(1, min(int(val), self.page_count)) - 1
+            self.dismiss(page)
+        else:
+            self.dismiss(None)
+
+
+class ReaderScreen(ModalScreen):
+    """Full-screen paginated in-app reader for PDF/EPUB/DJVU.
+
+    Text extraction is the primary mode. When a page has no extractable
+    text (common for scanned PDFs/DJVU), it auto-falls back to rendering
+    the page as a real bitmap image (if textual-image + a page-image
+    backend are available); 'i' lets the user manually override either way.
+    """
+
+    BINDINGS = [
+        Binding("escape", "dismiss", "Close"),
+        Binding("q", "dismiss", "Close"),
+        Binding("n", "next_page", "Next Page"),
+        Binding("p", "prev_page", "Prev Page"),
+        Binding("g", "goto_page", "Go to page"),
+        Binding("i", "toggle_image_mode", "Text/Image"),
+    ]
+
+    CSS = """
+    ReaderScreen {
+        width: 100%;
+        height: 100%;
+    }
+    #reader-header {
+        dock: top;
+        height: 1;
+        padding: 0 1;
+        background: $surface;
+        color: $accent;
+        text-style: bold;
+    }
+    #reader-body {
+        height: 1fr;
+        padding: 1 2;
+    }
+    #reader-status {
+        dock: bottom;
+        height: 1;
+        padding: 0 1;
+        background: $surface;
+        color: $text-muted;
+    }
+    """
+
+    def __init__(self, db: Database, book_id: int):
+        super().__init__()
+        self.db = db
+        self.book_id = book_id
+        self.book = db.get_book(book_id)
+        self.page_num = 0
+        self.page_count = 1
+        self.image_mode = False
+        self._image_cls = _ReaderImageWidget
+
+    def compose(self) -> ComposeResult:
+        yield Static("", id="reader-header")
+        yield VerticalScroll(Static("", id="reader-text"), id="reader-body")
+        yield Static("", id="reader-status")
+        yield Footer()
+
+    async def on_mount(self) -> None:
+        if not self.book:
+            self.query_one("#reader-text", Static).update("Book not found.")
+            return
+        count = get_page_count(self.book["filepath"], self.book["extension"])
+        self.page_count = count if count > 0 else 1
+        await self._load_page()
+
+    async def _load_page(self, auto_detect: bool = True) -> None:
+        if not self.book:
+            return
+        filepath = self.book["filepath"]
+        ext = self.book["extension"]
+
+        header = self.query_one("#reader-header", Static)
+        status = self.query_one("#reader-status", Static)
+        header.update(f"{self.book['filename']}  —  page {self.page_num + 1}/{self.page_count}")
+
+        text = get_page_text(filepath, ext, self.page_num)
+        img = None
+        hint = ""
+
+        if auto_detect:
+            self.image_mode = False
+            needs_image, reason = False, ""
+            if not text.strip():
+                needs_image, reason = True, "no text layer — showing page image"
+            elif is_garbled_text(text):
+                needs_image, reason = True, "text looks garbled (likely math-heavy) — showing page image"
+            if needs_image and self._image_cls is not None:
+                img = get_page_image(filepath, ext, self.page_num)
+                if img is not None:
+                    self.image_mode = True
+                    hint = reason
+        elif self.image_mode and self._image_cls is not None:
+            img = get_page_image(filepath, ext, self.page_num)
+
+        body = self.query_one("#reader-body", VerticalScroll)
+        await body.remove_children()
+
+        if self.image_mode and img is not None:
+            await body.mount(self._image_cls(img))
+        else:
+            if self.image_mode and img is None:
+                hint = "image mode unavailable for this page/format"
+                self.image_mode = False
+            display_text = text if text.strip() else "(no extractable text on this page)"
+            await body.mount(Static(display_text, id="reader-text"))
+
+        status.update(hint or "n/p page   g go to   i text/image   q/esc close")
+
+    async def action_next_page(self) -> None:
+        if self.page_num < self.page_count - 1:
+            self.page_num += 1
+            await self._load_page()
+
+    async def action_prev_page(self) -> None:
+        if self.page_num > 0:
+            self.page_num -= 1
+            await self._load_page()
+
+    async def action_toggle_image_mode(self) -> None:
+        self.image_mode = not self.image_mode
+        await self._load_page(auto_detect=False)
+
+    def action_goto_page(self) -> None:
+        def _cb(page):
+            if page is not None:
+                self.page_num = page
+                self.call_later(self._load_page)
+
+        self.app.push_screen(GotoPage(self.page_count), callback=_cb)
+
+    def action_dismiss(self):
+        self.app.pop_screen()
+
+
+# ── Help screen ──────────────────────────────────────────────────────────────
+
+class HelpScreen(ModalScreen):
+    """Read-only reference listing every active keybinding."""
+
+    BINDINGS = [
+        Binding("escape", "dismiss", "Close"),
+        Binding("q", "dismiss", "Close"),
+        Binding("?", "dismiss", "Close"),
+    ]
+
+    CSS = """
+    HelpScreen {
+        align: center middle;
+    }
+    #help-container {
+        width: 70;
+        max-height: 34;
+        background: $surface;
+        border: thick $accent;
+        padding: 1 2;
+    }
+    #help-rows {
+        height: auto;
+        max-height: 26;
+    }
+    #help-title {
+        text-style: bold;
+        color: $accent;
+        margin-bottom: 1;
+    }
+    """
+
+    HELP_SECTIONS = [
+        ("Browser", [
+            ("/", "focus search (live as you type, or press enter)"),
+            ("n / p", "next / prev page"),
+            ("enter", "book details"),
+            ("r", "read in-app (pdf/epub/djvu)"),
+            ("c", "toggle classify mode"),
+            ("X", "toggle delete mode"),
+            ("m", "toggle merged (same-title) view"),
+            ("?", "this help"),
+            ("q", "quit"),
+        ]),
+        ("Classify mode", [
+            ("b/a/s/n/o", "book/article/slides/notes/other"),
+            ("space", "clear classification"),
+        ]),
+        ("Delete mode", [
+            ("d", "delete DB entry (keep file)"),
+            ("D", "delete DB entry + file"),
+        ]),
+        ("Book detail", [
+            ("o", "open externally"),
+            ("v", "read in-app"),
+            ("e", "edit metadata"),
+            ("t", "tag"),
+            ("r", "rename"),
+        ]),
+        ("Reader", [
+            ("n / p", "next / prev page"),
+            ("g", "go to page"),
+            ("i", "toggle text/image mode"),
+            ("q / esc", "close"),
+        ]),
+    ]
+
+    def compose(self) -> ComposeResult:
+        lines = []
+        for section, rows in self.HELP_SECTIONS:
+            lines.append(f"[bold]{section}[/bold]")
+            for key, desc in rows:
+                lines.append(f"  [green]{key:<10}[/green] {desc}")
+            lines.append("")
+        text = "\n".join(lines).rstrip()
+
+        with Container(id="help-container"):
+            yield Static("Keybindings", id="help-title")
+            with VerticalScroll(id="help-rows"):
+                yield Static(text)
+            yield Button("Close [esc]", id="help-close")
+
+    def action_dismiss(self):
+        self.app.pop_screen()
+
+    @on(Button.Pressed, "#help-close")
+    def handle_close(self):
+        self.action_dismiss()
+
+
 # ── Main browser app ─────────────────────────────────────────────────────────
 
 class BookBrowser(App):
@@ -606,9 +904,11 @@ class BookBrowser(App):
         Binding("n", "next_page", "Next"),
         Binding("p", "prev_page", "Prev"),
         Binding("enter", "select_row", "Details", show=False),
+        Binding("r", "open_reader", "Read"),
         Binding("c", "toggle_classify", "Classify"),
         Binding("X", "toggle_delete", "Delete"),
         Binding("m", "toggle_merged", "Merge"),
+        Binding("?", "help", "Help"),
     ]
 
     def __init__(self, db: Database):
@@ -626,6 +926,7 @@ class BookBrowser(App):
         self.current_ids = []
         self.current_books: list = []
         self.merged_groups: list = []  # list of {'title': str, 'book_ids': [int]}
+        self._search_timer = None
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -670,10 +971,28 @@ class BookBrowser(App):
         table.zebra_stripes = True
         table.add_columns("ID", "Type", "Format", "Title", "Author", "Subject", "Year", "Size")
         self.refresh_table()
+        table.focus()
 
     @on(Input.Submitted, "#search-input")
     def handle_search(self, event: Input.Submitted):
+        if self._search_timer:
+            self._search_timer.stop()
+            self._search_timer = None
         self.search_query = event.value.strip()
+        self.page = 0
+        self.refresh_table()
+        self.query_one("#book-table", DataTable).focus()
+
+    @on(Input.Changed, "#search-input")
+    def handle_search_live(self, event: Input.Changed) -> None:
+        if self._search_timer:
+            self._search_timer.stop()
+        query = event.value.strip()
+        self._search_timer = self.set_timer(0.3, lambda: self._apply_live_search(query))
+
+    def _apply_live_search(self, query: str) -> None:
+        self._search_timer = None
+        self.search_query = query
         self.page = 0
         self.refresh_table()
 
@@ -1012,6 +1331,22 @@ class BookBrowser(App):
         else:
             book_id = self.current_ids[row]
             self.push_screen(BookDetail(self.db, book_id))
+
+    def action_open_reader(self) -> None:
+        table = self.query_one("#book-table", DataTable)
+        if table.cursor_row is None or table.cursor_row >= len(self.current_ids):
+            return
+        row = table.cursor_row
+        if row >= len(self.current_books):
+            return
+        book = self.current_books[row]
+        if book["extension"] not in READER_EXTENSIONS:
+            self.notify(f"No in-app reader for .{book['extension']} files", severity="warning")
+            return
+        self.push_screen(ReaderScreen(self.db, book["id"]))
+
+    def action_help(self) -> None:
+        self.push_screen(HelpScreen())
 
     @on(DataTable.RowSelected)
     def handle_row_selected(self, event: DataTable.RowSelected):

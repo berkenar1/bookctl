@@ -7,7 +7,7 @@ name = "bookctl"
 version = "0.1.0"
 description = "Terminal ebook library manager with SQLite catalog, TUI browser, and OCR renaming"
 readme = "README.md"
-license = {text = "ISC"}
+license = {text = "BSD-3-Clause"}
 requires-python = ">=3.9"
 dependencies = [
     "textual>=0.40.0",
@@ -17,10 +17,24 @@ dependencies = [
 pdf = ["PyMuPDF>=1.23.0"]
 epub = ["ebooklib>=0.18"]
 ocr = ["pytesseract>=0.3.10"]
-all = ["PyMuPDF>=1.23.0", "ebooklib>=0.18", "pytesseract>=0.3.10"]
+# textual-image upper-bounded below 0.13.0: 0.13.x's unicode/halfcell (plain-terminal
+# fallback) renderer calls a nonexistent Pillow method (Image.get_flattened_data) and
+# crashes on any real Pillow install. Fixed upstream? re-check before raising the bound.
+reader = ["textual-image>=0.5.0,<0.13.0", "Pillow>=10.3.0"]
+all = [
+    "PyMuPDF>=1.23.0",
+    "ebooklib>=0.18",
+    "pytesseract>=0.3.10",
+    "textual-image>=0.5.0,<0.13.0",
+    "Pillow>=10.3.0",
+]
+test = ["pytest>=7.0"]
 
 [project.scripts]
 bookctl = "bookctl.__main__:main"
 
 [tool.setuptools.packages.find]
 include = ["bookctl*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

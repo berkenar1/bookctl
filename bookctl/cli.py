@@ -105,8 +105,6 @@ def _print_book_list(books, show_path=True):
         return
 
     for b in books:
-        labels = ""
-        # We can't easily get labels here without db reference, skip in list view
         print(
             f"{BOLD}{b['id']:>5}{NC} {CYAN}[{b['extension']}]{NC} "
             f"{BOLD}{b['title'] or '(untitled)'}{NC}",
@@ -190,15 +188,25 @@ def cmd_label(db: Database, action: str, args: list):
         if len(args) < 2:
             error("usage: bookctl label tag <book_id> <label_name>")
             return
-        db.tag_book(int(args[0]), args[1])
-        success(f"tagged book #{args[0]} with [{args[1]}]")
+        try:
+            book_id = int(args[0])
+        except ValueError:
+            error(f"invalid book id: {args[0]}")
+            return
+        db.tag_book(book_id, args[1])
+        success(f"tagged book #{book_id} with [{args[1]}]")
 
     elif action == "untag":
         if len(args) < 2:
             error("usage: bookctl label untag <book_id> <label_name>")
             return
-        db.untag_book(int(args[0]), args[1])
-        success(f"untagged book #{args[0]} from [{args[1]}]")
+        try:
+            book_id = int(args[0])
+        except ValueError:
+            error(f"invalid book id: {args[0]}")
+            return
+        db.untag_book(book_id, args[1])
+        success(f"untagged book #{book_id} from [{args[1]}]")
 
     else:
         error(f"unknown label action: {action}")

@@ -1,7 +1,9 @@
 """SQLite database layer for bookctl."""
 
-import sqlite3
+import hashlib
 import os
+import re
+import sqlite3
 from pathlib import Path
 from typing import Optional
 
@@ -182,12 +184,13 @@ class Database:
         self.commit()
 
     def search_fts(self, query: str, limit: int = 100):
+        escaped = query.replace('"', '""')
         return self.fetchall(
             """SELECT b.* FROM books_fts f
                JOIN books b ON b.id = f.rowid
                WHERE books_fts MATCH ?
                ORDER BY rank LIMIT ?""",
-            (f'"{query}"*', limit),
+            (f'"{escaped}"*', limit),
         )
 
     def search_field(self, field: str, query: str, limit: int = 100):
@@ -393,7 +396,6 @@ class Database:
         )
         results = []
         for b in books:
-            import re
             name = b["filename"].rsplit(".", 1)[0]
             name = re.sub(r"[_\-.]", " ", name)
             name = re.sub(r"[0-9]", "", name)
@@ -418,7 +420,6 @@ class Database:
     @staticmethod
     def _hash_file(filepath: str, chunk_size: int = 65536) -> Optional[str]:
         """Compute SHA-256 hash of a file. Returns None if file is missing."""
-        import hashlib
         if not os.path.isfile(filepath):
             return None
         h = hashlib.sha256()

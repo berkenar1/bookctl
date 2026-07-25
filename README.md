@@ -179,6 +179,52 @@ bookctl ocr-batch --threshold 3
 bookctl rename 42 "Riemannian_Geometry_do_Carmo"
 ```
 
+### ISBN Batch Lookup
+
+```sh
+# Find ISBNs (filename / PDF metadata / OCR) under a directory, look up
+# metadata online (Open Library → CrossRef → Google Books), and offer to
+# apply metadata + rename interactively
+bookctl isbn-batch ~/Documents/books
+
+# OCR more pages per book when no ISBN is found in filename/metadata
+bookctl isbn-batch ~/Documents/books --pages 3
+
+# Preview proposed changes without applying anything
+bookctl isbn-batch ~/Documents/books --dry-run
+
+# Try every PDF, not just ones with missing/ISBN-style titles
+bookctl isbn-batch ~/Documents/books --all
+```
+
+Only processes books already in the database under the given directory — run
+`bookctl scan` first. Prompts `[y/N/q]` per book before writing metadata or
+renaming a file; `q` aborts the batch at any point.
+
+### Arrange Shelf (dedup & merge)
+
+```sh
+# Find and remove exact duplicate files (SHA-256, then size+extension) —
+# deletes DB entries only by default
+bookctl arrange-shelf --dedup
+
+# Also delete the duplicate files from disk, not just the DB entries
+bookctl arrange-shelf --dedup --delete-files
+
+# Preview without deleting anything
+bookctl arrange-shelf --dedup --dry-run
+
+# Skip per-group confirmation and auto-apply all
+bookctl arrange-shelf --dedup --yes
+
+# Report books sharing the same title (interactive merge is in the TUI: press `m`)
+bookctl arrange-shelf --merge
+```
+
+`--dedup` prompts `[y/N/q]` per duplicate group unless `--yes` is passed.
+`--delete-files` is destructive — it removes files from disk, not just the
+catalog — always run with `--dry-run` first if unsure.
+
 ### Backup
 
 ```sh
@@ -256,5 +302,4 @@ sqlite3 ~/.bookctl/library.db "SELECT title, author FROM books WHERE subject LIK
 
 ## License
 
-MIT
-# bookctl
+BSD-3-Clause

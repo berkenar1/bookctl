@@ -16,4 +16,5 @@ if command -v bookctl >/dev/null 2>&1; then
 fi
 
 # Otherwise, run as a module from the source tree
+export PYTHONPATH="$SCRIPT_DIR:$PYTHONPATH"
 exec "$PYTHON" -m bookctl "$@"
